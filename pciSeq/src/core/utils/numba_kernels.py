@@ -112,6 +112,55 @@ def nb_loglik_kernel(area_factor, mu, eta_bar, theta_bar, geneCount, SpotReg, rS
             contr_sum[c, k] = acc
 
 
+@njit(cache=True)
+def class_prob_kernel(base, nbrs_idx, nbrs_w, pooling, pooled, mrf_beta, classProb, mrf):
+    """The class probabilities of every cell, the cells done one after the other.
+
+    Same maths as VarBayes._class_prob_one_by_one, which stays as the reference
+    and explains why the cells cannot all be done at once:
+        support[k]     = sum_n nbrs_w[c,n] * classProb[nbrs_idx[c,n], k]
+        mrf[c,k]       = mrf_beta * support[k]        (support @ pooling first, if pooled)
+        classProb[c,:] = softmax(base[c,:] + mrf[c,:])
+    classProb is read and written in place: by the time cell c is done, the
+    neighbours before it in the order already hold their new values. That is
+    the whole point, so this loop must NOT be made parallel.
+    """
+    nC = base.shape[0]
+    nK = base.shape[1]
+    nN = nbrs_idx.shape[1]
+    support = np.empty(nK)
+    tmp = np.empty(nK)
+    for c in range(nC):
+        for k in range(nK):
+            support[k] = 0.0
+        for n in range(nN):
+            j = nbrs_idx[c, n]
+            w = nbrs_w[c, n]
+            for k in range(nK):
+                support[k] += w * classProb[j, k]
+        if pooled:
+            for k in range(nK):
+                acc = 0.0
+                for i in range(nK):
+                    acc += support[i] * pooling[i, k]
+                tmp[k] = acc
+            for k in range(nK):
+                support[k] = tmp[k]
+        top = -np.inf
+        for k in range(nK):
+            m = mrf_beta * support[k]
+            mrf[c, k] = m
+            tmp[k] = base[c, k] + m
+            if tmp[k] > top:
+                top = tmp[k]
+        total = 0.0
+        for k in range(nK):
+            tmp[k] = np.exp(tmp[k] - top)
+            total += tmp[k]
+        for k in range(nK):
+            classProb[c, k] = tmp[k] / total
+
+
 @njit(parallel=True, cache=True)
 def theta_beta_kernel(area_factor, gamma_bar, eta_bar, mu, rTheta, beta):
     """The rate of the theta posterior per cell and class, (nC, nK).

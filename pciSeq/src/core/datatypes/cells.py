@@ -372,6 +372,24 @@ class Cells(object):
         }
         return out
 
+    def mrf_weights(self):
+        """The weight of each neighbour in the mrf term, (nC, nNeighbors).
+
+        A gaussian on the distance, with the width per cell, then every row
+        scaled to sum to nNeighbors. mrf_support explains why. It is its own
+        method because the class step (VarBayes.cell_to_cellType) needs the
+        weights too, it goes over the cells one at a time.
+        """
+        d = self.nbrs['distances']
+        nN = d.shape[1]
+
+        sigma = np.median(d, axis=1, keepdims=True)
+        nbrs_prxmty = np.exp(-(d / sigma) ** 2)
+
+        # Each row is scaled to sum to nN, so every cell hands out the same total
+        # pull no matter how far its neighbours sit.
+        return nbrs_prxmty / nbrs_prxmty.sum(axis=1, keepdims=True) * nN
+
     def mrf_support(self):
         """Neighbour support, before mrf_beta.
 
@@ -425,15 +443,7 @@ class Cells(object):
         # Normalise so the weights sum to nNeighbors (e.g. 9), matching the
         # scale of zeta (class probs sum to 1 per neighbor, 9 neighbors total).
         # This way proximity and zeta contribute equally to the MRF potential.
-        d = self.nbrs['distances']
-        nN = nbrs_idx.shape[1]
-
-        sigma = np.median(d, axis=1, keepdims=True)
-        nbrs_prxmty = np.exp(-(d / sigma) ** 2)
-
-        # Each row is scaled to sum to nN, so every cell hands out the same total
-        # pull no matter how far its neighbours sit.
-        nbrs_prxmty = nbrs_prxmty / nbrs_prxmty.sum(axis=1, keepdims=True) * nN
+        nbrs_prxmty = self.mrf_weights()
 
         # Proximity-weighted sum of neighbour class probabilities (zeta)
         nbr_probs = self.classProb[nbrs_idx]  # (nC, nN, nK)

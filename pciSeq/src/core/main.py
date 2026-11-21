@@ -63,7 +63,7 @@ from scipy.special import softmax, psi
 from scipy.sparse import coo_matrix
 from .utils.numba_kernels import (spots_to_cell_numba_kernel, gamma_upd_kernel, nb_loglik_kernel,
                                   theta_beta_kernel, eta_counts_kernel, mvn_loglik_kernel,
-                                  gene_count_kernel)
+                                  gene_count_kernel, class_prob_kernel)
 import opt_einsum as oe
 
 # Local imports
@@ -622,10 +622,7 @@ class VarBayes:
 
         # per cell, gene and class contributions, check_cell reads it, so dont remove it.
         self.cells.nb_contr = contr
-        mrf = self.cells.calc_mrf()
-        self.cells.mrf = mrf
-        wCellClass = contr_sum + self.cellTypes.log_prior + mrf
-        self.cells.classProb = softmax(wCellClass, axis=1)
+        self._class_prob_one_by_one(contr_sum + self.cellTypes.log_prior, use_numba=True)
 
     # -------------------------------------------------------------------- #
     def eta_upd_numba(self) -> None:
@@ -689,14 +686,66 @@ class VarBayes:
         # check_cell reads it, so dont remove it.
         self.cells.nb_contr = contr
         contr = np.sum(contr, axis=1)
-        mrf = self.cells.calc_mrf()
-        # mrf = self.cells.classProb[self.cells.nbrs].sum(axis=1)
-        # keep the mrf around for the diagnostics export
-        self.cells.mrf = mrf
-        wCellClass = contr + self.cellTypes.log_prior + mrf
-        pCellClass = softmax(wCellClass, axis=1)
+        self._class_prob_one_by_one(contr + self.cellTypes.log_prior, use_numba=False)
 
-        self.cells.classProb = pCellClass
+    # -------------------------------------------------------------------- #
+    def _class_prob_one_by_one(self, base, use_numba) -> None:
+        """Sets cells.classProb and cells.mrf, the cells done one after the other.
+
+        base is the part of the class score that does not depend on the
+        neighbours, (nC, nK): the negative binomial loglik summed over genes
+        plus the log prior. The neighbour term (mrf) is added here and the
+        softmax taken, one cell at a time, in the order of the rows. When it is
+        the turn of cell c, the neighbours that come before it already have
+        their new class probs and c reads those. The ones that come after it
+        still have the probs from the last pass.
+
+        This used to be done for all cells at once: every cell read what its
+        neighbours were on the pass before, then all of them changed together.
+        That goes wrong for two cells that are each other's closest neighbour
+        when the gene counts of one of them do not say much. Say A was class 1
+        and B class 2. A sees B is class 2 and goes to class 2. On the same
+        pass B sees A WAS class 1 and goes to class 1. They have swapped. Next
+        pass they swap back, and so on for as long as the loop runs. The spots
+        between them follow, so the largest spot to cell prob change sits at
+        one value and the loop never ends. Nothing else is wrong with such a
+        run, every other cell has settled. It was found on a 38,000 cell mouse
+        brain run at mrf_beta 1.5, where two cells 27 pixels apart did this
+        from iteration 38 to the last one.
+
+        Done one at a time it cannot happen: B looks at A after A has moved, so
+        the two end up agreeing. It is also what the model asks for. The update
+        of a cell's class probs is derived with the other cells held as they
+        ARE, not as they were.
+
+        The cost is nothing, cells x neighbours x classes, a few million sums.
+        cells.mrf keeps the mrf row each cell was given, the diagnostics
+        export and the elbo read it.
+        """
+        cells = self.cells
+        nbrs_idx = np.ascontiguousarray(cells.nbrs['indices'])
+        nbrs_w = np.ascontiguousarray(cells.mrf_weights(), dtype=np.float64)
+        mrf_beta = float(self.config['mrf_beta'])
+        groups = self.config.get('mrf_pooled_classes') or []
+        pooling = cells.class_pooling(groups) if groups else np.eye(self.nK, dtype=np.float64)
+
+        base = np.ascontiguousarray(base, dtype=np.float64)
+        # our own copy, it is changed row by row below
+        classProb = np.array(cells.classProb, dtype=np.float64, order='C')
+        mrf = np.empty_like(base)
+
+        if use_numba:
+            class_prob_kernel(base, nbrs_idx, nbrs_w, pooling, bool(groups), mrf_beta, classProb, mrf)
+        else:
+            for c in range(classProb.shape[0]):
+                support = nbrs_w[c] @ classProb[nbrs_idx[c]]
+                if groups:
+                    support = support @ pooling
+                mrf[c] = mrf_beta * support
+                classProb[c] = softmax(base[c] + mrf[c])
+
+        self.cells.mrf = mrf
+        self.cells.classProb = classProb
 
     # -------------------------------------------------------------------- #
     def spots_to_cell(self) -> None:
