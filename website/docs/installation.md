@@ -3,7 +3,7 @@
 Install from the GitHub repository:
 
 ```bash
-pip install git+https://github.com/acycliq/pciSeq_3d.git@v0.1.2
+pip install git+https://github.com/acycliq/pciSeq_3d.git@v0.1.3
 ```
 
 This installs pciSeq, including the live viewer and its chat.
@@ -15,7 +15,7 @@ three do not use it: an AI assistant connected to pciSeq Viewer, the chat panel 
 pciSeq Viewer, and the chat of the live viewer.
 
 ```bash
-pip install "pciSeq_3d[mcp] @ git+https://github.com/acycliq/pciSeq_3d.git@v0.1.2"
+pip install "pciSeq_3d[mcp] @ git+https://github.com/acycliq/pciSeq_3d.git@v0.1.3"
 ```
 
 For development, clone it and install in editable mode so edits to the source are picked up
@@ -42,11 +42,11 @@ Docker. See [Docker](./docker.md).
 
 ```python
 import pciSeq
-pciSeq.__version__      # '0.1.2'
+pciSeq.__version__      # '0.1.3'
 pciSeq.__commit__       # 'af3046d', the short git hash
 pciSeq.__branch__       # 'dev_3d'
 pciSeq.__commit_date__  # '2026-11-08T11:52:02Z', when that commit was made
-pciSeq.__tag__          # 'v0.1.2' on a release commit, '' on any other
+pciSeq.__tag__          # 'v0.1.3' on a release commit, '' on any other
 ```
 
 The version string lives in `pciSeq/_version.py`. `__commit__`, `__branch__`,
@@ -63,11 +63,11 @@ traced back to them:
 
 ```python
 varBayes.metadata
-# {'version':          '0.1.2',
+# {'version':          '0.1.3',
 #  'branch':           'dev_3d',
 #  'commit':           'af3046d',
 #  'commit_date':      '2026-11-08T11:52:02Z',
-#  'tag':              'v0.1.2',
+#  'tag':              'v0.1.3',
 #  'created_at':       '2026-11-08T11:55:12Z',
 #  'python_version':   '3.10.18',
 #  'os':               'Linux 7.0.0-42-generic',

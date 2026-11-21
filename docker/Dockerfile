@@ -4,16 +4,16 @@
 # Build, from the top of the repo. PCISEQ_REF is the tag, branch or commit of
 # pciSeq to install:
 #
-#     docker build --build-arg PCISEQ_REF=v0.1.2 -t pciseq:0.1.2 docker/
+#     docker build --build-arg PCISEQ_REF=v0.1.3 -t pciseq:0.1.3 docker/
 #
 # Run, with the folder that holds the config file and the data mounted at /data.
 # Paths inside the config file have to start with /data:
 #
-#     docker run --rm -u $(id -u):$(id -g) -v /path/to/my_run:/data pciseq:0.1.2 run /data/config.yaml
+#     docker run --rm -u $(id -u):$(id -g) -v /path/to/my_run:/data pciseq:0.1.3 run /data/config.yaml
 
 FROM python:3.10-slim
 
-ARG PCISEQ_REF=v0.1.2
+ARG PCISEQ_REF=v0.1.3
 
 # git is there for pip, which clones the repo, and for setup.py, which reads the
 # commit and the tag from it so a run can say which code made it

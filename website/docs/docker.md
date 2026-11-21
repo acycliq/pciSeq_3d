@@ -27,7 +27,7 @@ The image is built from the top of the repository. `PCISEQ_REF` is the tag, bran
 of pciSeq to install; the code is fetched from GitHub, not copied from the checkout.
 
 ```bash
-docker build --build-arg PCISEQ_REF=v0.1.2 -t pciseq:0.1.2 docker/
+docker build --build-arg PCISEQ_REF=v0.1.3 -t pciseq:0.1.3 docker/
 ```
 
 The last argument, `docker/`, is the folder that holds the two files, here the `docker` folder
@@ -37,7 +37,7 @@ in its place. `-t` sets the name of the image, used in the commands below.
 A quick check that the image works is to ask it for the version of pciSeq it holds:
 
 ```bash
-docker run --rm pciseq:0.1.2 --version
+docker run --rm pciseq:0.1.3 --version
 ```
 
 ## Run from a config file
@@ -92,7 +92,7 @@ inside the container.
 The run:
 
 ```bash
-docker run --rm -u $(id -u):$(id -g) -v /home/user/my_run:/data pciseq:0.1.2 run /data/config.yaml
+docker run --rm -u $(id -u):$(id -g) -v /home/user/my_run:/data pciseq:0.1.3 run /data/config.yaml
 ```
 
 | Part | Meaning |
@@ -100,7 +100,7 @@ docker run --rm -u $(id -u):$(id -g) -v /home/user/my_run:/data pciseq:0.1.2 run
 | `--rm` | The container is removed when the run ends. The image and the output files remain. |
 | `-u $(id -u):$(id -g)` | The run is made as the current user, so the output files belong to that user and not to root. |
 | `-v /home/user/my_run:/data` | The folder on the machine, left of the colon, is visible inside the container as `/data`. |
-| `pciseq:0.1.2` | The image, by the name given at the build. |
+| `pciseq:0.1.3` | The image, by the name given at the build. |
 | `run /data/config.yaml` | The arguments of the `pciseq` command, which the image starts. The same as `pciseq run /data/config.yaml` on a machine with pciSeq installed. |
 
 The output is written to `/data/out` inside the container, which is
@@ -146,7 +146,7 @@ pciSeq.fit(spots=spots, coo=coo, scRNAseq=scRNAseq, opts=opts)
 The run, with `--entrypoint python` so that the image starts `python` and not `pciseq`:
 
 ```bash
-docker run --rm -u $(id -u):$(id -g) -v /home/user/my_run:/data --entrypoint python pciseq:0.1.2 /data/my_script.py
+docker run --rm -u $(id -u):$(id -g) -v /home/user/my_run:/data --entrypoint python pciseq:0.1.3 /data/my_script.py
 ```
 
 ## HPC clusters
@@ -162,28 +162,28 @@ the HPC cluster.
 1. On the machine with Docker, the image is written to a file. The file is about 2 GB.
 
    ```bash
-   docker save pciseq:0.1.2 -o pciseq_0.1.2.tar
+   docker save pciseq:0.1.3 -o pciseq_0.1.3.tar
    ```
 
 2. The file is copied to the cluster, here to the home folder of the user. `user` and
    `cluster.address` stand for the login name and the address of the cluster.
 
    ```bash
-   scp pciseq_0.1.2.tar user@cluster.address:~/
+   scp pciseq_0.1.3.tar user@cluster.address:~/
    ```
 
 3. On the cluster, the `.sif` file is made from it. After this step the `.tar` file is no
    longer needed, on either machine.
 
    ```bash
-   apptainer build pciseq_0.1.2.sif docker-archive://pciseq_0.1.2.tar
+   apptainer build pciseq_0.1.3.sif docker-archive://pciseq_0.1.3.tar
    ```
 
 4. On the cluster, the run. It is the same as the Docker run above, with `--bind` in place of
    `-v`.
 
    ```bash
-   apptainer run --bind /path/to/my_run:/data pciseq_0.1.2.sif run /data/config.yaml
+   apptainer run --bind /path/to/my_run:/data pciseq_0.1.3.sif run /data/config.yaml
    ```
 
 `/path/to/my_run` is a folder on the cluster. The config file and the inputs have to be on
@@ -234,7 +234,7 @@ export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 
 # ~/my_run on the cluster is /data inside the container, so the paths in
 # config.yaml start with /data
-apptainer run --bind ~/my_run:/data ~/pciseq_0.1.2.sif run /data/config.yaml
+apptainer run --bind ~/my_run:/data ~/pciseq_0.1.3.sif run /data/config.yaml
 ```
 
 :::
@@ -246,7 +246,7 @@ sbatch run_apptainer.sh
 ```
 
 For a Python script in place of the config file, the last line of the job script becomes
-`apptainer exec --bind ~/my_run:/data ~/pciseq_0.1.2.sif python /data/my_script.py`. `exec`
+`apptainer exec --bind ~/my_run:/data ~/pciseq_0.1.3.sif python /data/my_script.py`. `exec`
 runs the program that is named, here `python`, where `run` starts `pciseq`.
 
 `squeue -u <user>` lists the job while it waits or runs. The messages of the run are written
@@ -264,5 +264,5 @@ dependency added after v0.1.2 is not in the list and is installed at its newest 
 The same file can be passed to pip to reproduce the environment of the image outside Docker:
 
 ```bash
-pip install -c docker/constraints.txt git+https://github.com/acycliq/pciSeq_3d.git@v0.1.2
+pip install -c docker/constraints.txt git+https://github.com/acycliq/pciSeq_3d.git@v0.1.3
 ```
