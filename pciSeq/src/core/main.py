@@ -602,7 +602,8 @@ class VarBayes:
 
         The negative binomial loglik per cell, gene and class and its sum over
         genes come out of nb_loglik_kernel in one pass over all cores. The rest
-        (mrf, prior, softmax) is the same code as cell_to_cellType.
+        (prior, mrf, softmax) is _class_prob_one_by_one, as in cell_to_cellType,
+        here through class_prob_kernel.
         """
         cells = self.cells
         cfg = self.config
@@ -713,10 +714,17 @@ class VarBayes:
         brain run at mrf_beta 1.5, where two cells 27 pixels apart did this
         from iteration 38 to the last one.
 
-        Done one at a time it cannot happen: B looks at A after A has moved, so
-        the two end up agreeing. It is also what the model asks for. The update
-        of a cell's class probs is derived with the other cells held as they
-        ARE, not as they were.
+        Done one at a time, B looks at A after A has moved, so the two end up
+        agreeing (tests/test_class_step_one_by_one.py). It is also how the
+        update is derived: the class probs of one cell, with the other cells
+        held as they are at that moment.
+
+        That is shown for two cells that are on each other's neighbour list,
+        it is no proof for every layout. The lists are one-way (B on A's list
+        does not put A on B's) and a cell only gains from the order when its
+        neighbour comes before it in the rows. Three cells in a one-way ring,
+        one neighbour each, can still flip for ever. This has not been seen in
+        a fit on real data.
 
         The cost is nothing, cells x neighbours x classes, a few million sums.
         cells.mrf keeps the mrf row each cell was given, the diagnostics

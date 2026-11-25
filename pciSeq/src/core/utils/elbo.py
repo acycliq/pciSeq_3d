@@ -161,23 +161,28 @@ def zeta_prior(obj):
 def mrf_prior(obj):
     """
     Computes E_q[log p_MRF(zeta)] for the proximity-weighted Potts model with
-    class-similarity pooling, matching the form implemented in cells.calc_mrf.
+    class-similarity pooling.
 
     For each cell c:
-        mrf_cj = mrf_beta * sum_k A_jk * sum_n prxmty_{c,n} * zeta_{nbrs(c,n), k}
+        mrf_cj = mrf_beta * sum_k A_jk * sum_n w_{c,n} * zeta_{nbrs(c,n), k}
 
-    where prxmty_{c,n} are gaussian distance weights (sigma = the cell's median
-    neighbour distance) normalised so they sum to nNeighbors,
-    and A is the class pooling matrix (identity plus the mrf_pooled_classes groups).
-    Both factors are already baked into the matrix returned by calc_mrf.
+    where w_{c,n} are the neighbour weights (cells.mrf_weights: gaussian on the
+    distance, sigma = the cell's median neighbour distance, scaled to sum to
+    nNeighbors) and A is the class pooling matrix (identity plus the
+    mrf_pooled_classes groups). Both are already in the mrf matrix.
 
     The expected MRF contribution under q is:
         sum_{c,j} q(zeta_cj) * mrf_cj
-        Use the same mrf matrix that cell_to_cellType just used, which cells.mrf
-    holds. Calling calc_mrf() here would rebuild it from the classProb that
-    cell_to_cellType has already overwritten, so the ELBO would be scoring a
-    model the update never used. Fall back to calc_mrf() only if the ELBO is
-    asked for before the first class update.
+
+    The mrf is read from cells.mrf, it is not rebuilt here. cells.mrf holds,
+    for every cell, the row the class step added to that cell's score. The
+    class step goes one cell at a time, so that row was made from the
+    neighbours as they were at that moment: the ones earlier in the rows
+    already updated, the later ones not yet. This way the ELBO scores the same
+    numbers the update used. Rebuilding it with calc_mrf() would use the class
+    probs the step has finished with, and give a different row for any cell
+    with a neighbour further down the rows. calc_mrf() is only the fall back,
+    for when the ELBO is asked for before the first class update.
     """
     mrf = obj.cells.mrf  # (nC, nK); already contains mrf_beta and matrix A
     if mrf is None:

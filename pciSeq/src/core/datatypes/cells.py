@@ -74,8 +74,8 @@ class Cells(object):
         self._theta_bar = None
         self._logtheta_bar = None
         self._nbrs = None
-        # the mrf term the last cell_to_cellType used. Diagnostics only, the
-        # model reads calc_mrf() rather than this.
+        # the mrf row each cell was given in the last class step. The class
+        # step writes it, the diagnostics and the elbo read it.
         self._mrf = None
 
     # -------- PROPERTIES -------- #
@@ -124,7 +124,10 @@ class Cells(object):
 
     @property
     def mrf(self) -> np.ndarray:
-        """The mrf term from the last class update. (nC, nK). Diagnostics only."""
+        """The mrf row each cell was given in the last class update. (nC, nK).
+
+        Read by the diagnostics and by the elbo, the class step only writes it.
+        """
         return self._mrf
 
     @mrf.setter
@@ -417,6 +420,12 @@ class Cells(object):
         C's by 0.417, B counting about 3.8x more than C.
 
         This is beta-free. calc_mrf below multiplies it by mrf_beta.
+
+        NOTE: this is the support of every cell worked out in one go, from the
+        class probs as they are when it is called. The class step does not call
+        it any more. It goes one cell at a time and does the same sum per cell,
+        see VarBayes._class_prob_one_by_one. What still comes through here is
+        the elbo, when it is asked for before the first class step.
 
         Returns an (nC, nK) array.
         """
