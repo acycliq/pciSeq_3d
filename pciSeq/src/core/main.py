@@ -764,12 +764,15 @@ class VarBayes:
         probability of it belonging to each nearby cell or being a misread.
 
         The computation includes:
-            1. Expected gene expression for each cell type
-            2. Gamma parameter contributions
-            3. Gene efficiency factors
-            4. Spatial distance likelihood
-            5. Inside-cell bonus for spots within cell boundaries
-            6. Misread probability for background noise
+            1. The log of the counts the cell expects of the spot's gene, under
+               each class: reference expression times theta, gamma and eta,
+               plus SpotReg. Averaged over the cell's class probs.
+            2. Spatial distance likelihood
+            3. Inside-cell bonus for spots within cell boundaries
+            4. Misread probability for background noise
+
+        SpotReg is added after the scale factors, the same place it has in the
+        class step. spots_to_cell_numba_kernel says why.
 
         Note:
             Updates spot-cell assignments and triggers gene count update.
@@ -779,8 +782,11 @@ class VarBayes:
 
         wSpotCell = np.zeros([nS, nN], dtype=np.float64)
         gn = self.spots.data.gene_name.values
-        expected_counts = self.single_cell.log_mean_expression.loc[gn].values
+        # the row of each spot's gene, picked by gene NAME. [nS, nK]
+        mean_expression = self.single_cell.mean_expression_adj.loc[gn].values.astype(np.float64)
         logeta_bar = self.genes.logeta_bar[self.spots.gene_id]
+        eta = np.exp(logeta_bar.astype(np.float64))
+        SpotReg = float(self.config['SpotReg'])
 
         # Gene-specific misread density (learned per gene)
         log_rho = self.genes.log_rho_bar[self.spots.gene_id]
@@ -804,23 +810,29 @@ class VarBayes:
 
             # get the respective cell type probabilities
             cp = self.cells.classProb[sn]
+            theta_bar = self.cells.theta_bar[sn].astype(np.float64)
             log_theta_bar = np.log(self.cells.theta_bar[sn])
-
-            # multiply and sum over cells. In practice this means that when high expected counts
-            # are aligned with high cell class probs this term will be high
-            term_1 = np.einsum('ij, ij -> i', expected_counts, cp)
 
             log_gamma_bar = log_gamma_bar_arr[self.spots.parent_cell_id[:, n], self.spots.gene_id]
 
-            term_2 = np.einsum('ij, ij -> i', cp, log_gamma_bar)
+            # the counts this cell expects of the spot's gene under each class,
+            # SpotReg added after the scale factors. Then the log of it,
+            # averaged over the class probs. When high expected counts are
+            # aligned with high cell class probs this term will be high
+            gamma = np.exp(log_gamma_bar.astype(np.float64))
+            expected = np.einsum('sk, sk, sk, s -> sk', mean_expression, theta_bar, gamma, eta) + SpotReg
+            score = np.einsum('sk, sk -> s', cp, np.log(expected))
 
-            term_3 = np.einsum('ij, ij -> i', cp, log_theta_bar)
+            # kept to explain a spot afterwards. Together with logeta_bar and
+            # the attention below they add up to the score
+            term_2 = np.einsum('sk, sk -> s', cp, log_gamma_bar)
 
-            # wSpotCell[:, n] = term_1 + term_2 + logeta_bar + loglik[:, n]
+            term_3 = np.einsum('sk, sk -> s', cp, log_theta_bar)
+
             mvn_loglik = self.spots.mvn_loglik(self.spots.xyz_coords, sn, self.cells, self.config['is3D'])
-            wSpotCell[:, n] = term_1 + term_2 + term_3 + logeta_bar + mvn_loglik
+            wSpotCell[:, n] = score + mvn_loglik
             mvn_loglik_arr[:, n] = mvn_loglik
-            attention[:, n] = term_1
+            attention[:, n] = score - term_2 - term_3 - logeta_bar
             expr_fluctuations[:, n] = term_2
             cell_inefficiency[:, n] = term_3
             gene_inefficiency[:, n] = logeta_bar
@@ -858,22 +870,25 @@ class VarBayes:
 
         Notes
         -----
-        The three score terms are computed by spots_to_cell_numba_kernel in
-        numba_kernels.mvn_loglik is computed the same way as in spots_to_cell.
+        The expression part of the score is computed by spots_to_cell_numba_kernel
+        in numba_kernels, which also says where SpotReg goes and why. mvn_loglik
+        is computed the same way as in spots_to_cell.
         """
         nN = self.nN
         nNb = nN - 1
         nS = self.spots.data.gene_name.shape[0]
 
-        # The genes x classes table as it is, [nG, nK]. The kernel reads row
-        # gene_id[s] of it for spot s. It is NOT copied out to one row per spot
-        # anymore, that was a spots x classes array made again on every pass.
+        # The genes x classes table as it is, [nG, nK], and logeta_bar with one
+        # value per gene. The kernel reads row gene_id[s] of them for spot s.
+        # They are NOT copied out to one row per spot, that would be a
+        # spots x classes array made again on every pass.
         # Reading by position is only right if row g is the gene with id g,
         # which _check_gene_order has made sure of in _setup_components.
-        log_mean_expression = np.ascontiguousarray(self.single_cell.log_mean_expression.values)  # [nG, nK]
-        logeta_bar = np.ascontiguousarray(self.genes.logeta_bar[self.spots.gene_id])     # [nS]
+        mean_expression = np.ascontiguousarray(self.single_cell.mean_expression_adj.values, dtype=np.float64)  # [nG, nK]
+        logeta_bar = np.ascontiguousarray(self.genes.logeta_bar, dtype=np.float64)       # [nG]
         log_rho = self.genes.log_rho_bar[self.spots.gene_id]                             # [nS]
         log_gamma_bar_arr = np.ascontiguousarray(self.spots.log_gamma_bar)     # [nC, nG, nK]
+        theta_bar_all = np.ascontiguousarray(self.cells.theta_bar, dtype=np.float64)     # [nC, nK]
         log_theta_bar_all = np.ascontiguousarray(np.log(self.cells.theta_bar))           # [nC, nK]
         classProb = np.ascontiguousarray(self.cells.classProb)                           # [nC, nK]
         parent = np.ascontiguousarray(self.spots.parent_cell_id)                         # [nS, nN]
@@ -893,9 +908,9 @@ class VarBayes:
         cell_inefficiency = np.zeros([nS, nN], dtype=np.float32)
         gene_inefficiency = np.zeros([nS, nN], dtype=np.float32)
 
-        # numba kernel fills in term_1/2/3 for all spots (see numba_kernels)
-        spots_to_cell_numba_kernel(parent, gene_id, classProb, log_gamma_bar_arr, log_theta_bar_all,
-                                   log_mean_expression, logeta_bar, nNb,
+        # numba kernel fills in the expression part of the score for all spots (see numba_kernels)
+        spots_to_cell_numba_kernel(parent, gene_id, classProb, log_gamma_bar_arr, theta_bar_all, log_theta_bar_all,
+                                   mean_expression, logeta_bar, float(self.config['SpotReg']), nNb,
                                    wSpotCell, attention, expr_fluctuations, cell_inefficiency, gene_inefficiency)
 
         # the position term, all neighbours in one pass. Same maths as

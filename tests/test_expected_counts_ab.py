@@ -8,8 +8,12 @@ reads row gene_id[s] for spot s, so by POSITION. That is the same number only
 as long as row g of the table is the gene with id g.
 
 So there are three things to check here:
-  1. the new kernel gives the very same arrays as the old one. The old kernel
-     is kept below, in _spots_to_cell_kernel_before.
+  1. the kernel that reads by gene id gives the very same arrays as the one
+     before it, which is kept below, in _spots_to_cell_kernel_before.
+     NOTE: the spot kernel has changed once more since (SpotReg went outside
+     the scale factors), so the one that reads by gene id is no longer the
+     one in pciSeq either. It is _spots_to_cell_kernel_eps_inside, kept in
+     tests/test_spot_step_eps_outside_ab.py.
   2. VarBayes._check_gene_order stops the run when the reference rows and the
      gene ids do not line up.
   3. the trap is real: with the rows out of order and the check out of the
@@ -21,7 +25,7 @@ import pandas as pd
 import pytest
 from numba import njit, prange
 
-from pciSeq.src.core.utils.numba_kernels import spots_to_cell_numba_kernel
+from tests.test_spot_step_eps_outside_ab import _spots_to_cell_kernel_eps_inside
 
 
 @njit(parallel=True)
@@ -86,7 +90,7 @@ def test_reading_by_gene_id_gives_the_same_arrays(minimal_varbayes):
     # now: the table itself, read by gene id
     table = np.ascontiguousarray(vb.single_cell.log_mean_expression.values)
     now = outs()
-    spots_to_cell_numba_kernel(*common, table, logeta_bar, nNb, *now)
+    _spots_to_cell_kernel_eps_inside(*common, table, logeta_bar, nNb, *now)
 
     assert table.shape == (vb.nG, vb.nK) and by_name.shape == (vb.nS, vb.nK)
     for a, b in zip(now, before):
@@ -157,9 +161,10 @@ def test_the_trap_is_real(minimal_varbayes):
     p_by_position = vb.spots.parent_cell_prob.copy()
     np.testing.assert_allclose(p_by_position, p_by_name, rtol=1e-12, atol=1e-12)
 
-    # now break the order behind the back of the check
+    # now break the order behind the back of the check. The spot step reads
+    # mean_expression_adj, so that is the table to swap
     sc = vb.single_cell
-    sc._log_mean_expression_adj = _swap_two_rows(sc._log_mean_expression_adj)
+    sc._mean_expression_adj = _swap_two_rows(sc._mean_expression_adj)
     vb.spots_to_cell()
     p_by_name_2 = vb.spots.parent_cell_prob.copy()
     vb.spots_to_cell_numba()

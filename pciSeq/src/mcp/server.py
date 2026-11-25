@@ -183,6 +183,9 @@ def explain_spot(spot_id: Annotated[int, Field(description='The spot id.')]) -> 
     and a narrative that tells the story in plain words with the evidence as odds.
     The background row carries the gene's misread density instead.
 
+    The class expression term includes the regularisation SpotReg, a small
+    count added to what every class expects of every gene.
+
     A spot can sit outside every cell and still go to one, because the position is
     scored against the fitted cell centroid, not the mask. spot_id is the id shown in the
     viewer, the same as the spot_id in geneData.

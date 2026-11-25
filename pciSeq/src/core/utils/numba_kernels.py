@@ -9,43 +9,81 @@ from numba import njit, prange
 
 
 @njit(parallel=True, cache=True)
-def spots_to_cell_numba_kernel(parent, gene_id, classProb, log_gamma_bar, log_theta,
-                               log_mean_expression, logeta_bar, nNb,
+def spots_to_cell_numba_kernel(parent, gene_id, classProb, log_gamma_bar, theta, log_theta,
+                               mean_expression, logeta_bar, SpotReg, nNb,
                                wSpotCell, attention, expr_fluct, cell_ineff, gene_ineff):
-    """Computes the three spot-to-cell weight terms for every spot and its nearest cells.
+    """Computes the expression part of the spot-to-cell score for every spot and its nearest cells.
 
-    For each spot s and each of its nNb nearest cells, adds up the three terms below.
-    It reads values straight from the arrays instead of first copying out the rows, so
-    it never builds the large temporary [nS, nK] arrays the numpy version does, and it
-    runs over spots on all cores (numba).
-      term_1 = sum_k log_mean_expression[gene_s,k] * classProb[cell,k]
-      term_2 = sum_k classProb[cell,k]   * log_gamma_bar[cell, gene_s, k]
-      term_3 = sum_k classProb[cell,k]   * log_theta[cell,k]
+    For a spot of gene g and one of its nNb nearest cells the score is the log
+    of the counts the cell expects of that gene, averaged over the cell's class
+    probs:
+      expected[k] = mean_expression[g,k] * theta[cell,k] * exp(log_gamma_bar[cell,g,k]) * exp(logeta_bar[g]) + SpotReg
+      score       = sum_k classProb[cell,k] * log(expected[k])
+    SpotReg is added after the scale factors, the same place it has in the
+    class step (nb_loglik_kernel). So under any class a cell expects at least
+    SpotReg of every gene, and the Zero class, where mean_expression is 0,
+    expects exactly SpotReg. It used to be log(mean_expression + SpotReg) plus
+    the logs of theta, gamma and eta. There a small theta scaled the SpotReg
+    down too, and a real class could expect less of a gene than Zero does.
+    gamma and eta go in as exp of their expected log, so with SpotReg at 0
+    this is the old score.
+
+    The score has nothing of the spot in it but its gene, so it is worked out
+    once per cell and gene, cells on all cores, and then every spot just reads
+    the number for its gene and each of its cells. The table is cells x genes,
+    small next to log_gamma_bar. With a panel of a hundred genes or so a cell
+    has many spots of the same gene around it, and this is fewer logs and exps
+    than going spot by spot. With thousands of genes and few spots for most of
+    them it is the other way round, the table then has entries no spot reads.
+
+    The four arrays kept for explaining a spot still add up to the score:
+      expr_fluct = sum_k classProb[cell,k] * log_gamma_bar[cell,g,k]
+      cell_ineff = sum_k classProb[cell,k] * log_theta[cell,k]
+      gene_ineff = logeta_bar[g]
+      attention  = score - expr_fluct - cell_ineff - gene_ineff
+    so attention is the reference expression together with what SpotReg adds.
     mvn_loglik and the misread column are handled by the caller.
 
-    log_mean_expression is the genes x classes table of the single cell
-    reference, read by the gene id of the spot. Row g of it MUST be the gene
-    with id g. VarBayes._check_gene_order makes sure of that before the loop
-    starts. This used to get a spots x classes array instead, the same table
-    with the row of each spot's gene copied out once per spot.
+    mean_expression is the genes x classes table of the single cell reference
+    and logeta_bar has one value per gene. Both are read by the gene id of the
+    spot, so row g MUST be the gene with id g. VarBayes._check_gene_order makes
+    sure of that before the loop starts.
     """
+    nC, nG, nK = log_gamma_bar.shape
     nS = parent.shape[0]
-    nK = classProb.shape[1]
+
+    # per cell and gene
+    score_cg = np.empty((nC, nG))
+    expr_fluct_cg = np.empty((nC, nG))
+    cell_ineff_c = np.empty(nC)
+    eta = np.exp(logeta_bar)
+    for c in prange(nC):
+        t3 = 0.0
+        for k in range(nK):
+            t3 += classProb[c, k] * log_theta[c, k]
+        cell_ineff_c[c] = t3
+        for g in range(nG):
+            score = 0.0
+            t2 = 0.0
+            for k in range(nK):
+                cpk = classProb[c, k]
+                lg = np.float64(log_gamma_bar[c, g, k])
+                score += cpk * np.log(mean_expression[g, k] * theta[c, k] * np.exp(lg) * eta[g] + SpotReg)
+                t2 += cpk * lg
+            score_cg[c, g] = score
+            expr_fluct_cg[c, g] = t2
+
+    # per spot, read them off
     for s in prange(nS):
         g = gene_id[s]
-        le = logeta_bar[s]
+        le = logeta_bar[g]
         for n in range(nNb):
             cell = parent[s, n]
-            t1 = 0.0
-            t2 = 0.0
-            t3 = 0.0
-            for k in range(nK):
-                cpk = classProb[cell, k]
-                t1 += log_mean_expression[g, k] * cpk
-                t2 += cpk * log_gamma_bar[cell, g, k]
-                t3 += cpk * log_theta[cell, k]
-            wSpotCell[s, n] = t1 + t2 + t3 + le
-            attention[s, n] = t1
+            score = score_cg[cell, g]
+            t2 = expr_fluct_cg[cell, g]
+            t3 = cell_ineff_c[cell]
+            wSpotCell[s, n] = score
+            attention[s, n] = score - t2 - t3 - le
             expr_fluct[s, n] = t2
             cell_ineff[s, n] = t3
             gene_ineff[s, n] = le
