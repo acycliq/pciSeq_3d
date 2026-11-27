@@ -199,8 +199,8 @@ DEFAULT = {
     # Steps of the variational loop at which the ELBO is evaluated, before and
     # after the step, with the change logged. Valid names are geneCount_upd,
     # rho_upd, eta_upd, theta_upd, gamma_upd, cell_to_cellType, dalpha_upd,
-    # spots_to_cell and gaussian_upd; "all" selects every step. An empty list
-    # disables it.
+    # unclassified_upd, spots_to_cell and gaussian_upd; "all" selects every
+    # step. An empty list disables it.
     # Evaluating the ELBO is expensive, so selecting many steps slows the run
     # considerably. Intended for development.
     "elbo_per_step": [],
@@ -239,6 +239,28 @@ DEFAULT = {
     # with zero or few reads that no real class explains; such a cell can be a real
     # cell of a type the gene panel does not target.
     "cell_type_weights": {"Zero": 0.5},
+
+
+    # Experimental. When True, one more class named 'Unclassified' is added next
+    # to the classes of the cell type definitions. It has no reference: its mean
+    # expression per gene is estimated from the cells currently assigned to it,
+    # once per iteration. It starts, gene by gene, as the mean of the k highest
+    # classes of the reference, with k picked so that the start is as unlike any
+    # class as possible (lowest cosine to its closest class). It is meant for
+    # cells that no class of the reference explains.
+    "unclassified_class": True,
+
+
+    # Strength of the prior on the mean expression of the Unclassified class.
+    # The prior is a Gamma with shape `rUnclassified` and rate
+    # `rUnclassified / M`, where M is the starting value of the class for that
+    # gene. Its mean is M whatever the strength. It counts as rUnclassified
+    # reads of every gene already seen, so the estimate is
+    # `(rUnclassified + observed) / (rUnclassified / M + expected)`.
+    # observed is the reads of the gene in the cells of the class and expected
+    # is the reads those cells would show at a mean expression of 1.
+    # Used only when unclassified_class is True.
+    "rUnclassified": 1.0,
 
 
 
