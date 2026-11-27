@@ -352,3 +352,51 @@ def test_the_whole_loop_runs_with_the_class_on(base_opts):
     assert np.isfinite(vb.single_cell.mean_expression_adj.values).all()
     assert np.isfinite(vb.cells.classProb).all()
     np.testing.assert_allclose(vb.cells.classProb.sum(axis=1), 1.0, atol=1e-5)
+
+
+def test_spot_step_column_is_exp_of_the_expected_log(base_opts):
+    """The spot step adds SpotReg after the scale factors, so it cannot be
+    given a log. The Unclassified column it gets is exp of the expected log
+    with SpotReg taken off, and every other column is the table as it is."""
+    vb, _ = _build(base_opts)
+    vb.initialise_state()
+    _one_pass(vb); vb.unclassified_upd()
+    u = vb.single_cell.unclassified_idx
+    eps = vb.config["SpotReg"]
+    table = vb._spot_step_expression()
+
+    others = [c for c in table.columns if c != UNCLASSIFIED]
+    np.testing.assert_array_equal(table[others].values,
+                                  vb.single_cell.mean_expression_adj[others].values.astype(np.float64))
+
+    expected_log = psi(vb._unclassified_shape) - np.log(vb._unclassified_rate)
+    np.testing.assert_allclose(table.values[:, u], np.maximum(np.exp(expected_log) - eps, 0.0), rtol=1e-12)
+    # with the scale factors at 1 the spot step gets the expected log back
+    above = np.exp(expected_log) >= eps
+    assert above.any()
+    np.testing.assert_allclose(np.log(table.values[above, u] + eps), expected_log[above], rtol=1e-10)
+    # and it is under the mean, the log of the mean is not what goes in
+    assert (table.values[:, u] < vb.single_cell.mean_expression_adj.values[:, u] + 1e-12).all()
+    # the table of the run is not touched
+    assert not np.shares_memory(table.values, vb.single_cell.mean_expression_adj.values)
+
+
+def test_an_unclassified_cell_expects_no_less_than_a_zero_cell(base_opts):
+    """All of every cell's class prob on Unclassified, and tiny scale factors.
+    No spot may score under log(SpotReg), which is what a Zero cell scores."""
+    for numba in (True, False):
+        vb, _ = _build(base_opts)
+        vb.initialise_state()
+        _one_pass(vb, numba=numba); vb.unclassified_upd()
+        u = vb.single_cell.unclassified_idx
+        P = np.zeros_like(vb.cells.classProb)
+        P[:, u] = 1.0
+        vb.cells.classProb = P
+        vb.cells._theta_bar = np.full_like(vb.cells.theta_bar, 1e-4)
+        if numba:
+            vb.spots_to_cell_numba()
+        else:
+            vb.spots_to_cell()
+        total = (vb.spots.attention + vb.spots.expr_fluctuations
+                 + vb.spots.cell_inefficiency + vb.spots.gene_inefficiency)[:, :-1]
+        assert (total >= np.log(vb.config["SpotReg"]) - 1e-4).all()

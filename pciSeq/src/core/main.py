@@ -70,7 +70,7 @@ import opt_einsum as oe
 from .datatypes.cells import Cells
 from .datatypes.genes import Genes
 from .datatypes.spots import Spots
-from .datatypes.singleCell import SingleCell
+from .datatypes.singleCell import SingleCell, UNCLASSIFIED
 from .datatypes.cellClass import CellClass
 from .summary import collect_data
 from .utils.elbo import calc_elbo
@@ -801,7 +801,7 @@ class VarBayes:
         wSpotCell = np.zeros([nS, nN], dtype=np.float64)
         gn = self.spots.data.gene_name.values
         # the row of each spot's gene, picked by gene NAME. [nS, nK]
-        mean_expression = self.single_cell.mean_expression_adj.loc[gn].values.astype(np.float64)
+        mean_expression = self._spot_step_expression().loc[gn].values
         logeta_bar = self.genes.logeta_bar[self.spots.gene_id]
         eta = np.exp(logeta_bar.astype(np.float64))
         SpotReg = float(self.config['SpotReg'])
@@ -902,7 +902,7 @@ class VarBayes:
         # spots x classes array made again on every pass.
         # Reading by position is only right if row g is the gene with id g,
         # which _check_gene_order has made sure of in _setup_components.
-        mean_expression = np.ascontiguousarray(self.single_cell.mean_expression_adj.values, dtype=np.float64)  # [nG, nK]
+        mean_expression = np.ascontiguousarray(self._spot_step_expression().values)      # [nG, nK]
         logeta_bar = np.ascontiguousarray(self.genes.logeta_bar, dtype=np.float64)       # [nG]
         log_rho = self.genes.log_rho_bar[self.spots.gene_id]                             # [nS]
         log_gamma_bar_arr = np.ascontiguousarray(self.spots.log_gamma_bar)     # [nC, nG, nK]
@@ -1126,6 +1126,33 @@ class VarBayes:
         self.cellTypes.alpha = zeta_real + alpha_0
 
     # -------------------------------------------------------------------- #
+    def _spot_step_expression(self) -> pd.DataFrame:
+        """The genes x classes table the spot step reads, float64.
+
+        For every class of the reference it is mean_expression_adj as it is.
+        The spot step multiplies it by the scale factors, adds SpotReg and
+        takes the log.
+
+        The Unclassified class is the one column that is different. Its mean
+        expression m is not a fixed number, so the spot step needs the expected
+        log of m, digamma(shape) - log(rate), and not the log of its mean. The
+        spot step wants the expression though, not a log, because SpotReg is
+        added before the log is taken. So the column is exp of the expected
+        log, which is exp(digamma(shape)) / rate. gamma and eta go into the
+        spot step the same way, as exp of their expected log.
+
+        SpotReg is taken off first, never below zero, same as unclassified_upd
+        does with the mean. With the scale factors at 1 the spot step then
+        gets the expected log back, and with small ones the class expects at
+        least SpotReg, like every other class.
+        """
+        table = self.single_cell.mean_expression_adj.astype(np.float64)
+        if self.single_cell.unclassified_idx is not None:
+            m = np.exp(psi(self._unclassified_shape)) / self._unclassified_rate
+            table[UNCLASSIFIED] = np.maximum(m - self.config['SpotReg'], 0.0)
+        return table
+
+    # -------------------------------------------------------------------- #
     def unclassified_upd(self) -> None:
         """Re-estimates the mean expression of the Unclassified class from the
         cells currently assigned to it.
@@ -1156,10 +1183,12 @@ class VarBayes:
         with SpotReg taken back off (never below zero) is the column of
         mean_expression_adj, so that every step that adds SpotReg to the table
         sees shape / rate again. The expected log, digamma(shape) - log(rate),
-        is the column of the log table, which only the spot step reads. It is
-        lower than the log of the mean, the more so the smaller the shape. The
-        shape is never under r, so the gap is at most log(r) - digamma(r), 0.58
-        at r = 1. Row 0 is the background, not a cell, and is left out.
+        is the column of the log table. It is lower than the log of the mean,
+        the more so the smaller the shape. The shape is never under r, so the
+        gap is at most log(r) - digamma(r), 0.58 at r = 1. The spot step uses
+        the expected log too, but it no longer reads the log table, see
+        _spot_step_expression. Row 0 is the background, not a cell, and is
+        left out.
 
         NOTE: the steps that read the mean (eta, theta, gamma and the class
         step) use it as a plain number, they do not average over the Gamma.
