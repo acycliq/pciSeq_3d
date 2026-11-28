@@ -70,7 +70,7 @@ import opt_einsum as oe
 from .datatypes.cells import Cells
 from .datatypes.genes import Genes
 from .datatypes.spots import Spots
-from .datatypes.singleCell import SingleCell, UNCLASSIFIED
+from .datatypes.singleCell import SingleCell
 from .datatypes.cellClass import CellClass
 from .summary import collect_data
 from .utils.elbo import calc_elbo
@@ -229,19 +229,12 @@ class VarBayes:
         self.genes.init_rho(self.config['MisreadDensity']['default'], self._roi_volume())
         self.spots.init_gamma(self.config['rSpot'], self.config['rSpot'], [self.nC, self.nG, self.nK])
         self.init_theta()
-        # the prior mean M of the Unclassified class, per gene: where its column
-        # starts (see singleCell.unclassified_start) plus SpotReg. Kept aside
-        # because unclassified_upd overwrites the column on every pass. The log
-        # column is set to the expected log under the prior, Gamma(r, r / M),
-        # which is what unclassified_upd gives while the class has no cells.
+        # the Unclassified class goes back on its prior, and so does its column
+        # of the scaled expression if a run before this one has built it
         u = self.single_cell.unclassified_idx
         if u is not None:
-            r = self.config['rUnclassified']
-            M = self.single_cell.mean_expression_adj.values[:, u].astype(np.float64) + self.config['SpotReg']
-            self._unclassified_prior_mean = M
-            self._unclassified_shape = np.full(M.shape, r, dtype=np.float64)
-            self._unclassified_rate = r / M
-            self.single_cell.set_unclassified(M - self.config['SpotReg'], psi(r) - np.log(r / M))
+            self.single_cell.init_unclassified()
+            self._refresh_scaled_exp(u)
 
     def _roi_volume(self) -> float:
         """Volume of the region of interest, in the same units the spots live in.
@@ -586,6 +579,8 @@ class VarBayes:
         # area_factor and the reference do not change between iterations, so the
         # scaled expression is the same every time. The single cell helpers
         # (check_cell, inspection) still read it, so build it once and keep it.
+        # The one column that does change is the Unclassified class, and
+        # unclassified_upd redoes that column itself (_refresh_scaled_exp).
         if self._scaled_exp is None:
             self._scaled_exp = likelihood.scaled_exp(area_factor, mu)
 
@@ -801,7 +796,7 @@ class VarBayes:
         wSpotCell = np.zeros([nS, nN], dtype=np.float64)
         gn = self.spots.data.gene_name.values
         # the row of each spot's gene, picked by gene NAME. [nS, nK]
-        mean_expression = self._spot_step_expression().loc[gn].values
+        mean_expression = self.single_cell.spot_step_expression().loc[gn].values
         logeta_bar = self.genes.logeta_bar[self.spots.gene_id]
         eta = np.exp(logeta_bar.astype(np.float64))
         SpotReg = float(self.config['SpotReg'])
@@ -902,7 +897,7 @@ class VarBayes:
         # spots x classes array made again on every pass.
         # Reading by position is only right if row g is the gene with id g,
         # which _check_gene_order has made sure of in _setup_components.
-        mean_expression = np.ascontiguousarray(self._spot_step_expression().values)      # [nG, nK]
+        mean_expression = np.ascontiguousarray(self.single_cell.spot_step_expression().values)  # [nG, nK]
         logeta_bar = np.ascontiguousarray(self.genes.logeta_bar, dtype=np.float64)       # [nG]
         log_rho = self.genes.log_rho_bar[self.spots.gene_id]                             # [nS]
         log_gamma_bar_arr = np.ascontiguousarray(self.spots.log_gamma_bar)     # [nC, nG, nK]
@@ -1126,33 +1121,6 @@ class VarBayes:
         self.cellTypes.alpha = zeta_real + alpha_0
 
     # -------------------------------------------------------------------- #
-    def _spot_step_expression(self) -> pd.DataFrame:
-        """The genes x classes table the spot step reads, float64.
-
-        For every class of the reference it is mean_expression_adj as it is.
-        The spot step multiplies it by the scale factors, adds SpotReg and
-        takes the log.
-
-        The Unclassified class is the one column that is different. Its mean
-        expression m is not a fixed number, so the spot step needs the expected
-        log of m, digamma(shape) - log(rate), and not the log of its mean. The
-        spot step wants the expression though, not a log, because SpotReg is
-        added before the log is taken. So the column is exp of the expected
-        log, which is exp(digamma(shape)) / rate. gamma and eta go into the
-        spot step the same way, as exp of their expected log.
-
-        SpotReg is taken off first, never below zero, same as unclassified_upd
-        does with the mean. With the scale factors at 1 the spot step then
-        gets the expected log back, and with small ones the class expects at
-        least SpotReg, like every other class.
-        """
-        table = self.single_cell.mean_expression_adj.astype(np.float64)
-        if self.single_cell.unclassified_idx is not None:
-            m = np.exp(psi(self._unclassified_shape)) / self._unclassified_rate
-            table[UNCLASSIFIED] = np.maximum(m - self.config['SpotReg'], 0.0)
-        return table
-
-    # -------------------------------------------------------------------- #
     def unclassified_upd(self) -> None:
         """Re-estimates the mean expression of the Unclassified class from the
         cells currently assigned to it.
@@ -1160,12 +1128,7 @@ class VarBayes:
         Every other class reads its mean expression per gene off the cell type
         definitions. This one has none, so its mean expression is one more
         unknown of the model, m[g], with a Gamma prior of shape r and rate
-        r / M[g]. Its mean is M[g], the starting value of the class (see
-        singleCell.unclassified_start) plus SpotReg, and r is
-        config['rUnclassified']. It is M[g] times a Gamma(r, r), the same
-        mean 1 variate eta, theta and gamma start from, so the prior counts as
-        r reads of every gene. SpotReg is in M so that a gene the start has at
-        zero still gets a rate that is not infinite.
+        r / M[g] (see SingleCell.init_unclassified).
 
         Under class u the reads of gene g in cell c are Poisson with mean
             m[g] * area_factor[c] * eta[g] * theta[c,u] * gamma[c,g,u]
@@ -1177,29 +1140,22 @@ class VarBayes:
         P[c,u] is the probability cell c is Unclassified and N[c,g] its reads
         of gene g. It is the eta update turned round: eta asks how a gene
         does across all classes given the means, this asks what the mean of
-        one class is given eta.
-
-        Two numbers per gene go back into the tables. The mean, shape / rate,
-        with SpotReg taken back off (never below zero) is the column of
-        mean_expression_adj, so that every step that adds SpotReg to the table
-        sees shape / rate again. The expected log, digamma(shape) - log(rate),
-        is the column of the log table. It is lower than the log of the mean,
-        the more so the smaller the shape. The shape is never under r, so the
-        gap is at most log(r) - digamma(r), 0.58 at r = 1. The spot step uses
-        the expected log too, but it no longer reads the log table, see
-        _spot_step_expression. Row 0 is the background, not a cell, and is
+        one class is given eta. Row 0 is the background, not a cell, and is
         left out.
+
+        The shape and rate go to SingleCell.calc_unclassified, which keeps
+        them and writes the mean of the class into the table.
 
         NOTE: the steps that read the mean (eta, theta, gamma and the class
         step) use it as a plain number, they do not average over the Gamma.
         SpotReg is not in the same place in all of them, for this class like
         for every other: eta and theta add it to the table and so see
         shape / rate, gamma reads the table without it, and the class step
-        adds it after the scaling and not before. The ELBO has its piece for
-        this Gamma, see unclassified_kl in utils/elbo.py.
+        adds it after the scaling and not before. The spot step uses the
+        expected log, see SingleCell.spot_step_expression. The ELBO has its
+        piece for this Gamma, see unclassified_kl in utils/elbo.py.
         """
         u = self.single_cell.unclassified_idx
-        eps = self.config['SpotReg']
         r = self.config['rUnclassified']
 
         P = self.cells.classProb[1:, u].astype(np.float64)                             # [nC-1]
@@ -1215,21 +1171,24 @@ class VarBayes:
                                        dtype=np.float64)
 
         shape = r + observed
-        rate = r / self._unclassified_prior_mean + expected
-        m = shape / rate
-        log_m = psi(shape) - np.log(rate)
+        rate = r / self.single_cell.unclassified_prior_mean + expected
+        self.single_cell.calc_unclassified(shape, rate)
+        self._refresh_scaled_exp(u)
 
-        self._unclassified_shape = shape
-        self._unclassified_rate = rate
-        self.single_cell.set_unclassified(np.maximum(m - eps, 0.0), log_m)
+    def _refresh_scaled_exp(self, k: int) -> None:
+        """Rebuilds column k of the kept scaled expression from the table.
 
-        # gamma_upd_numba builds the scaled expression once and keeps it, because
-        # the reference never changed. This column does now, so keep it in step
-        # for check_cell and the numpy class step that read it.
-        if self._scaled_exp is not None:
-            all_area = np.asarray(self.cells.ini_cell_props['area_factor'], dtype=np.float32)
-            mu_u = self.single_cell.mean_expression_adj.values[:, u]
-            self._scaled_exp[:, :, u] = np.einsum('c, g -> cg', all_area, mu_u)
+        gamma_upd_numba builds the scaled expression once and keeps it. That is
+        fine for the classes of the reference, their columns never change. The
+        column of the Unclassified class does, so it is redone here after every
+        update, for check_cell and the numpy class step that read it. Nothing
+        to do while the scaled expression has not been built yet.
+        """
+        if self._scaled_exp is None:
+            return
+        area_factor = np.asarray(self.cells.ini_cell_props['area_factor'], dtype=np.float32)
+        mu_k = self.single_cell.mean_expression_adj.values[:, k]
+        self._scaled_exp[:, :, k] = np.einsum('c, g -> cg', area_factor, mu_k)
 
     # -------------------------------------------------------------------- #
     def theta_upd(self):

@@ -133,12 +133,11 @@ def test_update_matches_plain_loops(base_opts):
 
     u = vb.single_cell.unclassified_idx
     eps, r = vb.config["SpotReg"], vb.config["rUnclassified"]
-    m0 = vb._unclassified_prior_mean.copy()
+    m0 = vb.single_cell.unclassified_prior_mean.copy()
     af = np.asarray(vb.cells.ini_cell_props["area_factor"], dtype=np.float64)
     theta, gamma, eta = vb.cells.theta_bar, vb.spots.gamma_bar, vb.genes.eta_bar
     N = vb.cells.geneCount
     others_before = vb.single_cell.mean_expression_adj.drop(columns=UNCLASSIFIED).values.copy()
-    log_others_before = vb.single_cell.log_mean_expression.drop(columns=UNCLASSIFIED).values.copy()
 
     shape = np.full(vb.nG, r, dtype=np.float64)
     rate = r / m0
@@ -149,18 +148,16 @@ def test_update_matches_plain_loops(base_opts):
 
     vb.unclassified_upd()
 
-    np.testing.assert_allclose(vb._unclassified_shape, shape, rtol=1e-6)
-    np.testing.assert_allclose(vb._unclassified_rate, rate, rtol=1e-6)
+    np.testing.assert_allclose(vb.single_cell.unclassified_shape, shape, rtol=1e-6)
+    np.testing.assert_allclose(vb.single_cell.unclassified_rate, rate, rtol=1e-6)
     mu = np.maximum(shape / rate - eps, 0.0)
     np.testing.assert_allclose(vb.single_cell.mean_expression_adj.values[:, u], mu, rtol=1e-5, atol=1e-7)
-    # the log table holds the expected log, not the log of the mean
-    np.testing.assert_allclose(vb.single_cell.log_mean_expression.values[:, u], psi(shape) - np.log(rate),
-                               rtol=1e-5, atol=1e-6)
-    assert (vb.single_cell.log_mean_expression.values[:, u] < np.log(shape / rate)).all()
+    # the expected log, which is not the log of the mean
+    np.testing.assert_allclose(vb.single_cell.unclassified_log_bar, psi(shape) - np.log(rate), rtol=1e-6)
+    assert (vb.single_cell.unclassified_log_bar < np.log(shape / rate)).all()
 
     # no other column moves, and Zero is still all zeros
     np.testing.assert_array_equal(vb.single_cell.mean_expression_adj.drop(columns=UNCLASSIFIED).values, others_before)
-    np.testing.assert_array_equal(vb.single_cell.log_mean_expression.drop(columns=UNCLASSIFIED).values, log_others_before)
     assert (vb.single_cell.mean_expression_adj.values[:, -1] == 0).all()
     assert vb.single_cell.mean_expression_adj.values.dtype == np.float32
 
@@ -187,7 +184,7 @@ def test_the_gamma_posterior_is_the_best_one(base_opts):
     vb.cells.classProb = P
 
     u = vb.single_cell.unclassified_idx
-    r, m0 = vb.config["rUnclassified"], vb._unclassified_prior_mean.copy()
+    r, m0 = vb.config["rUnclassified"], vb.single_cell.unclassified_prior_mean.copy()
     af = np.asarray(vb.cells.ini_cell_props["area_factor"], dtype=np.float64)
     coef_log = np.full(vb.nG, r - 1.0)      # multiplies log m[g]
     coef_lin = r / m0                       # multiplies -m[g]
@@ -198,7 +195,7 @@ def test_the_gamma_posterior_is_the_best_one(base_opts):
                             * float(vb.spots.gamma_bar[c, g, u]))
 
     vb.unclassified_upd()
-    a, b = vb._unclassified_shape, vb._unclassified_rate
+    a, b = vb.single_cell.unclassified_shape, vb.single_cell.unclassified_rate
     best = _objective(a, b, coef_log + 1.0, coef_lin)
     for fa, fb in [(1.05, 1.0), (0.95, 1.0), (1.0, 1.05), (1.0, 0.95), (1.05, 1.05), (0.95, 0.95),
                    (1.05, 0.95), (0.95, 1.05)]:
@@ -207,8 +204,8 @@ def test_the_gamma_posterior_is_the_best_one(base_opts):
 
 
 def test_mean_and_expected_log_of_the_gamma_by_integration(base_opts):
-    """The two numbers the update writes into the tables, checked against the
-    integrals they stand for: E[m] and E[log m] under Gamma(shape, rate)."""
+    """The two numbers the other steps read, checked against the integrals
+    they stand for: E[m] and E[log m] under Gamma(shape, rate)."""
     from scipy.integrate import quad
     from scipy.stats import gamma as gamma_dist
     vb, _ = _build(base_opts, r=1.3)
@@ -219,12 +216,12 @@ def test_mean_and_expected_log_of_the_gamma_by_integration(base_opts):
     u = vb.single_cell.unclassified_idx
     eps = vb.config["SpotReg"]
     for g in range(vb.nG):
-        a, b = vb._unclassified_shape[g], vb._unclassified_rate[g]
+        a, b = vb.single_cell.unclassified_shape[g], vb.single_cell.unclassified_rate[g]
         q = gamma_dist(a, scale=1.0 / b)
         mean = quad(lambda x: x * q.pdf(x), 0, np.inf)[0]
         mean_log = quad(lambda x: np.log(x) * q.pdf(x), 0, np.inf)[0]
         np.testing.assert_allclose(vb.single_cell.mean_expression_adj.values[g, u] + eps, mean, rtol=1e-4)
-        np.testing.assert_allclose(vb.single_cell.log_mean_expression.values[g, u], mean_log, rtol=1e-4, atol=1e-5)
+        np.testing.assert_allclose(vb.single_cell.unclassified_log_bar[g], mean_log, rtol=1e-4, atol=1e-5)
 
 
 def test_elbo_term_is_the_kl_between_the_two_gammas(base_opts):
@@ -244,8 +241,8 @@ def test_elbo_term_is_the_kl_between_the_two_gammas(base_opts):
     r = vb.config["rUnclassified"]
     total = 0.0
     for g in range(vb.nG):
-        q = gamma_dist(vb._unclassified_shape[g], scale=1.0 / vb._unclassified_rate[g])
-        p = gamma_dist(r, scale=vb._unclassified_prior_mean[g] / r)
+        q = gamma_dist(vb.single_cell.unclassified_shape[g], scale=1.0 / vb.single_cell.unclassified_rate[g])
+        p = gamma_dist(r, scale=vb.single_cell.unclassified_prior_mean[g] / r)
         total += quad(lambda x: q.pdf(x) * (q.logpdf(x) - p.logpdf(x)), 0, np.inf, limit=200)[0]
     assert total > 0
     np.testing.assert_allclose(unclassified_kl(vb), total, rtol=1e-5)
@@ -274,12 +271,10 @@ def test_the_update_is_the_top_of_the_elbo(base_opts):
     _one_pass(vb)
     vb.unclassified_upd()
 
-    eps = vb.config["SpotReg"]
-    a, b = vb._unclassified_shape.copy(), vb._unclassified_rate.copy()
+    a, b = vb.single_cell.unclassified_shape.copy(), vb.single_cell.unclassified_rate.copy()
 
     def put(shape, rate):
-        vb._unclassified_shape, vb._unclassified_rate = shape, rate
-        vb.single_cell.set_unclassified(np.maximum(shape / rate - eps, 0.0), psi(shape) - np.log(rate))
+        vb.single_cell.calc_unclassified(shape, rate)
         return calc_elbo(vb)
 
     best = put(a, b)
@@ -292,9 +287,9 @@ def test_with_no_cells_it_stays_at_the_prior(base_opts):
     vb.initialise_state()
     _one_pass(vb)
     u = vb.single_cell.unclassified_idx
-    r, M = vb.config["rUnclassified"], vb._unclassified_prior_mean
+    r, M = vb.config["rUnclassified"], vb.single_cell.unclassified_prior_mean
     start = vb.single_cell.mean_expression_adj.values[:, u].copy()
-    log_start = vb.single_cell.log_mean_expression.values[:, u].copy()
+    log_start = vb.single_cell.unclassified_log_bar.copy()
     # what initialise_state left there is the prior: mean M, expected log psi(r) - log(r / M)
     np.testing.assert_allclose(start + vb.config["SpotReg"], M, rtol=1e-5)
     np.testing.assert_allclose(log_start, psi(r) - np.log(r) + np.log(M), rtol=1e-5, atol=1e-6)
@@ -303,7 +298,7 @@ def test_with_no_cells_it_stays_at_the_prior(base_opts):
     vb.cells.classProb = P
     vb.unclassified_upd()
     np.testing.assert_allclose(vb.single_cell.mean_expression_adj.values[:, u], start, rtol=1e-5)
-    np.testing.assert_allclose(vb.single_cell.log_mean_expression.values[:, u], log_start, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(vb.single_cell.unclassified_log_bar, log_start, rtol=1e-5, atol=1e-6)
 
 
 def test_cells_of_a_class_left_out_of_the_reference_teach_it_their_profile(base_opts):
@@ -343,7 +338,7 @@ def test_numpy_and_numba_paths_agree_with_the_class_on(base_opts):
     np.testing.assert_allclose(a.scaled_exp[:, :, u],
                                np.outer(af, a.single_cell.mean_expression_adj.values[:, u]), rtol=1e-6)
     assert not np.allclose(a.single_cell.mean_expression_adj.values[:, u],
-                           a._unclassified_prior_mean - a.config["SpotReg"])
+                           a.single_cell.unclassified_prior_mean - a.config["SpotReg"])
 
 
 def test_the_whole_loop_runs_with_the_class_on(base_opts):
@@ -363,13 +358,13 @@ def test_spot_step_column_is_exp_of_the_expected_log(base_opts):
     _one_pass(vb); vb.unclassified_upd()
     u = vb.single_cell.unclassified_idx
     eps = vb.config["SpotReg"]
-    table = vb._spot_step_expression()
+    table = vb.single_cell.spot_step_expression()
 
     others = [c for c in table.columns if c != UNCLASSIFIED]
     np.testing.assert_array_equal(table[others].values,
                                   vb.single_cell.mean_expression_adj[others].values.astype(np.float64))
 
-    expected_log = psi(vb._unclassified_shape) - np.log(vb._unclassified_rate)
+    expected_log = psi(vb.single_cell.unclassified_shape) - np.log(vb.single_cell.unclassified_rate)
     np.testing.assert_allclose(table.values[:, u], np.maximum(np.exp(expected_log) - eps, 0.0), rtol=1e-12)
     # with the scale factors at 1 the spot step gets the expected log back
     above = np.exp(expected_log) >= eps

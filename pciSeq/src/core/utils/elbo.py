@@ -1,7 +1,6 @@
 import logging
 
 import numpy as np
-from scipy.special import psi
 
 from . import gaussian_model
 
@@ -32,15 +31,16 @@ def unclassified_kl(obj):
     the same way as geometry_kl. Zero when the run has no Unclassified class,
     and zero before the first update, the class then still sits on its prior.
     """
-    if obj.single_cell.unclassified_idx is None:
+    sc = obj.single_cell
+    if sc.unclassified_idx is None:
         return 0.0
 
     from scipy.special import gammaln, psi
 
-    a = obj._unclassified_shape                       # (nG,)
-    b = obj._unclassified_rate                        # (nG,)
+    a = sc.unclassified_shape                         # (nG,)
+    b = sc.unclassified_rate                          # (nG,)
     a0 = obj.config['rUnclassified']
-    b0 = a0 / obj._unclassified_prior_mean            # (nG,)
+    b0 = a0 / sc.unclassified_prior_mean              # (nG,)
 
     kl = ((a - a0) * psi(a) - gammaln(a) + gammaln(a0)
           + a0 * (np.log(b) - np.log(b0)) + a * (b0 - b) / b)
@@ -156,8 +156,8 @@ def poisson_process_loglikelihood(obj):
     if u is not None:
         # the mean expression of the Unclassified class is a random variable,
         # so its column is the expected log, psi(shape) - log(rate), and not
-        # the log of the mean. Same thing the spot step reads.
-        log_mu[:, u] = psi(obj._unclassified_shape) - np.log(obj._unclassified_rate)
+        # the log of the mean. The spot step is built on the same number.
+        log_mu[:, u] = obj.single_cell.unclassified_log_bar
     log_theta = np.log(theta_ck)           # (nC, nK) - point estimate, so E[log] = log
     E_log_gamma = spots.log_gamma_bar      # (nC, nG, nK) - E_q[log gamma] = psi(a) - log(b)
     E_log_eta = obj.genes.logeta_bar       # (nG,) - E_q[log eta] = psi(a) - log(b)

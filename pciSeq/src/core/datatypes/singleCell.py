@@ -6,6 +6,7 @@ from typing import Tuple, Dict
 import numpy as np
 import pandas as pd
 import scipy
+from scipy.special import psi
 from natsort import natsort_keygen
 
 # Local imports
@@ -66,6 +67,18 @@ class SingleCell(object):
         # self.raw_data = self._raw_data(scdata, genes)
         self.config = config
         self._mean_expression_adj, self._log_mean_expression_adj = self._setup(scdata, genes, self.config)
+
+        # The Unclassified class, when the run has one. Its mean expression per
+        # gene is an unknown with a Gamma prior of mean unclassified_prior_mean,
+        # and unclassified_shape, unclassified_rate are the Gamma the loop has
+        # reached so far. All three stay None when the run has no such class.
+        self.unclassified_prior_mean = None
+        self.unclassified_shape = None
+        self.unclassified_rate = None
+        if self.unclassified_idx is not None:
+            start = self._mean_expression_adj[UNCLASSIFIED].values.astype(np.float64)
+            self.unclassified_prior_mean = start + self.config['SpotReg']
+            self.init_unclassified()
 
     def _setup(self, scdata: pd.DataFrame, genes: np.ndarray, config: Dict) -> Tuple[pd.DataFrame, pd.DataFrame]:
         """
@@ -128,19 +141,64 @@ class SingleCell(object):
         cols = list(self._mean_expression_adj.columns)
         return cols.index(UNCLASSIFIED) if UNCLASSIFIED in cols else None
 
-    def set_unclassified(self, mu_adj: np.ndarray, log_mu: np.ndarray) -> None:
-        """Overwrites the Unclassified column of the two tables with a new
-        estimate, one value per gene, in the order of the gene panel.
-
-        mu_adj is on the scale of mean_expression_adj, so the steps that add
-        SpotReg to the table get the mean of the class back. log_mu goes into
-        the log table as it is. For every other column the log table is
-        log(mean_expression_adj + SpotReg); for this one it is the expected
-        log of an unknown, which is lower than the log of its mean, so it is
-        handed in and not worked out from mu_adj.
+    def init_unclassified(self) -> None:
+        """Puts the Unclassified class on its prior, a Gamma with shape r and
+        rate r / M per gene. r is config['rUnclassified'] and M is
+        unclassified_prior_mean, the starting value of the class (see
+        unclassified_start) plus SpotReg. SpotReg is in M so that a gene the
+        start has at zero still gets a rate that is not infinite.
         """
-        self._mean_expression_adj[UNCLASSIFIED] = np.asarray(mu_adj, dtype=np.float32)
-        self._log_mean_expression_adj[UNCLASSIFIED] = np.asarray(log_mu, dtype=np.float32)
+        r = self.config['rUnclassified']
+        M = self.unclassified_prior_mean
+        self.calc_unclassified(np.full(M.shape, r, dtype=np.float64), r / M)
+
+    def calc_unclassified(self, shape: np.ndarray, rate: np.ndarray) -> None:
+        """Takes the new Gamma of the Unclassified class, one shape and one
+        rate per gene in the order of the gene panel, and writes its mean into
+        the table.
+
+        The column of mean_expression_adj gets shape / rate with SpotReg taken
+        off, never below zero. So the steps that add SpotReg to the table get
+        the mean of the class back.
+        """
+        self.unclassified_shape = shape
+        self.unclassified_rate = rate
+        mean = np.maximum(shape / rate - self.config['SpotReg'], 0.0)
+        self._mean_expression_adj[UNCLASSIFIED] = mean.astype(np.float32)
+
+    @property
+    def unclassified_log_bar(self) -> np.ndarray:
+        """Expected log of the mean expression of the Unclassified class, one
+        value per gene: digamma(shape) - log(rate). It is lower than the log
+        of the mean, the more so the smaller the shape. The shape is never
+        under r, so the gap is at most log(r) - digamma(r), 0.58 at r = 1.
+        """
+        return psi(self.unclassified_shape) - np.log(self.unclassified_rate)
+
+    def spot_step_expression(self) -> pd.DataFrame:
+        """The genes x classes table the spot step reads, float64.
+
+        For every class of the reference it is mean_expression_adj as it is.
+        The spot step multiplies it by the scale factors, adds SpotReg and
+        takes the log.
+
+        The Unclassified class is the one column that is different. Its mean
+        expression is not a fixed number, so the spot step needs its expected
+        log and not the log of its mean. The spot step wants the expression
+        though, not a log, because SpotReg is added before the log is taken.
+        So the column is exp of the expected log. gamma and eta go into the
+        spot step the same way.
+
+        SpotReg is taken off first, never below zero, same as calc_unclassified
+        does with the mean. With the scale factors at 1 the spot step then
+        gets the expected log back, and with small ones the class expects at
+        least SpotReg, like every other class.
+        """
+        table = self._mean_expression_adj.astype(np.float64)
+        if self.unclassified_idx is not None:
+            m = np.exp(self.unclassified_log_bar)
+            table[UNCLASSIFIED] = np.maximum(m - self.config['SpotReg'], 0.0)
+        return table
 
     # Helper functions #
     def _set_axes(self, df):
