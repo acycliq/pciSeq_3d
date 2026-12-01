@@ -28,6 +28,11 @@ def unclassified_start(values: np.ndarray) -> Tuple[np.ndarray, int]:
     closest class is the furthest away (lowest cosine to its nearest class). A
     start that looks like one of the classes would take that class's cells.
 
+    The chosen candidate is then rescaled so that its total over the genes is
+    the median total of the classes. Left as it is, the mean of the top k is
+    several times bigger than any single class, and a start that big takes
+    cells away from the fit instead of picking up the ones no class explains.
+
     Returns the chosen column and its k.
     """
     values = np.asarray(values, dtype=np.float64)
@@ -38,7 +43,10 @@ def unclassified_start(values: np.ndarray) -> Tuple[np.ndarray, int]:
     candidates_unit = candidates / np.linalg.norm(candidates, axis=0, keepdims=True)
     nearest = np.einsum('gj, gk -> jk', candidates_unit, unit).max(axis=1)
     j = int(np.argmin(nearest))
-    return candidates[:, j], j + 1
+    start = candidates[:, j]
+    # bring it down to the size of a typical class
+    start = start * np.median(values.sum(axis=0)) / start.sum()
+    return start, j + 1
 
 
 class SingleCell(object):

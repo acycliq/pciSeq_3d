@@ -74,7 +74,8 @@ def test_column_is_there_and_zero_stays_last(base_opts):
     assert u == 3
 
     # it starts as the top k mean that is the least like any class of the
-    # reference, worked out here with plain loops
+    # reference, brought down to the total of the median class, worked out
+    # here with plain loops
     start = vb.single_cell.mean_expression_adj.values[:, u]
     ref = scref.sort_index().values
     best, best_cos = None, np.inf
@@ -83,6 +84,7 @@ def test_column_is_there_and_zero_stays_last(base_opts):
         cos = max(cand @ ref[:, j] / np.linalg.norm(cand) / np.linalg.norm(ref[:, j]) for j in range(ref.shape[1]))
         if cos < best_cos:
             best, best_cos = cand, cos
+    best = best * np.median(ref.sum(axis=0)) / best.sum()
     np.testing.assert_allclose(start, best * base_opts["Inefficiency"], rtol=1e-6)
 
     # the reference kept for the export is the one that was passed in
@@ -92,12 +94,14 @@ def test_column_is_there_and_zero_stays_last(base_opts):
 def test_start_picks_the_k_furthest_from_any_class():
     """Two classes with no gene in common: the max (k=1) and the mean (k=2)
     are the same up to a scale, so they tie and the first one is kept. Then a
-    random table, with the pick checked against plain loops."""
+    random table, with the pick checked against plain loops. The column that
+    comes back has the shape of the pick and the total of the median class."""
     from pciSeq.src.core.datatypes.singleCell import unclassified_start
     two = np.array([[4.0, 0.0], [0.0, 4.0]])
     col, k = unclassified_start(two)
     assert k == 1
-    np.testing.assert_allclose(col, [4.0, 4.0])
+    # each class totals 4, so the [4, 4] pick comes back as [2, 2]
+    np.testing.assert_allclose(col, [2.0, 2.0])
 
     rng = np.random.default_rng(3)
     ref = rng.gamma(0.3, 10.0, size=(40, 6))
@@ -107,7 +111,9 @@ def test_start_picks_the_k_furthest_from_any_class():
         cand = np.array([np.sort(row)[-kk:].mean() for row in ref])
         cos.append(max(cand @ ref[:, j] / np.linalg.norm(cand) / np.linalg.norm(ref[:, j]) for j in range(6)))
     assert k == int(np.argmin(cos)) + 1
-    np.testing.assert_allclose(col, [np.sort(row)[-k:].mean() for row in ref])
+    pick = np.array([np.sort(row)[-k:].mean() for row in ref])
+    np.testing.assert_allclose(col, pick * np.median(ref.sum(axis=0)) / pick.sum())
+    np.testing.assert_allclose(col.sum(), np.median(ref.sum(axis=0)))
 
 
 def test_a_reference_class_with_the_same_name_is_refused(base_opts):
