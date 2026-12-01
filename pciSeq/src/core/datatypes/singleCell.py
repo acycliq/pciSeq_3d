@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 UNCLASSIFIED = 'Unclassified'
 
 
-def unclassified_start(values: np.ndarray) -> Tuple[np.ndarray, int]:
+def unclassified_init(values: np.ndarray) -> Tuple[np.ndarray, int]:
     """Starting values of the Unclassified class, from the genes x classes
     array of the reference.
 
@@ -43,10 +43,10 @@ def unclassified_start(values: np.ndarray) -> Tuple[np.ndarray, int]:
     candidates_unit = candidates / np.linalg.norm(candidates, axis=0, keepdims=True)
     nearest = np.einsum('gj, gk -> jk', candidates_unit, unit).max(axis=1)
     j = int(np.argmin(nearest))
-    start = candidates[:, j]
+    init = candidates[:, j]
     # bring it down to the size of a typical class
-    start = start * np.median(values.sum(axis=0)) / start.sum()
-    return start, j + 1
+    init = init * np.median(values.sum(axis=0)) / init.sum()
+    return init, j + 1
 
 
 class SingleCell(object):
@@ -84,8 +84,8 @@ class SingleCell(object):
         self.unclassified_shape = None
         self.unclassified_rate = None
         if self.unclassified_idx is not None:
-            start = self._mean_expression_adj[UNCLASSIFIED].values.astype(np.float64)
-            self.unclassified_prior_mean = start + self.config['SpotReg']
+            init = self._mean_expression_adj[UNCLASSIFIED].values.astype(np.float64)
+            self.unclassified_prior_mean = init + self.config['SpotReg']
             self.init_unclassified()
 
     def _setup(self, scdata: pd.DataFrame, genes: np.ndarray, config: Dict) -> Tuple[pd.DataFrame, pd.DataFrame]:
@@ -153,7 +153,7 @@ class SingleCell(object):
         """Puts the Unclassified class on its prior, a Gamma with shape r and
         rate r / M per gene. r is config['rUnclassified'] and M is
         unclassified_prior_mean, the starting value of the class (see
-        unclassified_start) plus SpotReg. SpotReg is in M so that a gene the
+        unclassified_init) plus SpotReg. SpotReg is in M so that a gene the
         start has at zero still gets a rate that is not infinite.
         """
         r = self.config['rUnclassified']
@@ -235,7 +235,7 @@ class SingleCell(object):
         """
 
         # The Unclassified class, when asked for. It has no reference, so it
-        # starts from the reference of the other classes (see unclassified_start)
+        # starts from the reference of the other classes (see unclassified_init)
         # and VarBayes.unclassified_upd re-estimates it on every pass. It goes in
         # before the sort, so it sits among the other classes by name and Zero
         # stays the last column.
@@ -243,10 +243,10 @@ class SingleCell(object):
             if UNCLASSIFIED in expr.columns:
                 raise ValueError("The cell type definitions already have a class named '%s'. "
                                  "Rename it or set unclassified_class to False." % UNCLASSIFIED)
-            start, k = unclassified_start(expr.values)
+            init, k = unclassified_init(expr.values)
             logger.info("Unclassified class starts as the mean of the top %d of %d classes per gene"
                         % (k, expr.shape[1]))
-            expr[UNCLASSIFIED] = start
+            expr[UNCLASSIFIED] = init
 
         # order by column name
         expr = expr.copy().sort_index(axis=0).sort_index(axis=1, key=natsort_keygen(key=lambda y: y.str.lower()))

@@ -76,7 +76,7 @@ def test_column_is_there_and_zero_stays_last(base_opts):
     # it starts as the top k mean that is the least like any class of the
     # reference, brought down to the total of the median class, worked out
     # here with plain loops
-    start = vb.single_cell.mean_expression_adj.values[:, u]
+    init = vb.single_cell.mean_expression_adj.values[:, u]
     ref = scref.sort_index().values
     best, best_cos = None, np.inf
     for k in range(1, ref.shape[1] + 1):
@@ -85,7 +85,7 @@ def test_column_is_there_and_zero_stays_last(base_opts):
         if cos < best_cos:
             best, best_cos = cand, cos
     best = best * np.median(ref.sum(axis=0)) / best.sum()
-    np.testing.assert_allclose(start, best * base_opts["Inefficiency"], rtol=1e-6)
+    np.testing.assert_allclose(init, best * base_opts["Inefficiency"], rtol=1e-6)
 
     # the reference kept for the export is the one that was passed in
     assert UNCLASSIFIED not in vb.single_cell.raw_data.columns
@@ -96,16 +96,16 @@ def test_start_picks_the_k_furthest_from_any_class():
     are the same up to a scale, so they tie and the first one is kept. Then a
     random table, with the pick checked against plain loops. The column that
     comes back has the shape of the pick and the total of the median class."""
-    from pciSeq.src.core.datatypes.singleCell import unclassified_start
+    from pciSeq.src.core.datatypes.singleCell import unclassified_init
     two = np.array([[4.0, 0.0], [0.0, 4.0]])
-    col, k = unclassified_start(two)
+    col, k = unclassified_init(two)
     assert k == 1
     # each class totals 4, so the [4, 4] pick comes back as [2, 2]
     np.testing.assert_allclose(col, [2.0, 2.0])
 
     rng = np.random.default_rng(3)
     ref = rng.gamma(0.3, 10.0, size=(40, 6))
-    col, k = unclassified_start(ref)
+    col, k = unclassified_init(ref)
     cos = []
     for kk in range(1, 7):
         cand = np.array([np.sort(row)[-kk:].mean() for row in ref])
@@ -294,16 +294,16 @@ def test_with_no_cells_it_stays_at_the_prior(base_opts):
     _one_pass(vb)
     u = vb.single_cell.unclassified_idx
     r, M = vb.config["rUnclassified"], vb.single_cell.unclassified_prior_mean
-    start = vb.single_cell.mean_expression_adj.values[:, u].copy()
+    init = vb.single_cell.mean_expression_adj.values[:, u].copy()
     log_start = vb.single_cell.unclassified_log_bar.copy()
     # what initialise_state left there is the prior: mean M, expected log psi(r) - log(r / M)
-    np.testing.assert_allclose(start + vb.config["SpotReg"], M, rtol=1e-5)
+    np.testing.assert_allclose(init + vb.config["SpotReg"], M, rtol=1e-5)
     np.testing.assert_allclose(log_start, psi(r) - np.log(r) + np.log(M), rtol=1e-5, atol=1e-6)
     P = vb.cells.classProb.copy()
     P[:, u] = 0.0
     vb.cells.classProb = P
     vb.unclassified_upd()
-    np.testing.assert_allclose(vb.single_cell.mean_expression_adj.values[:, u], start, rtol=1e-5)
+    np.testing.assert_allclose(vb.single_cell.mean_expression_adj.values[:, u], init, rtol=1e-5)
     np.testing.assert_allclose(vb.single_cell.unclassified_log_bar, log_start, rtol=1e-5, atol=1e-6)
 
 
